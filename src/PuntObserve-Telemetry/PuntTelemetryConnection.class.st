@@ -13,16 +13,17 @@ Class {
 
 { #category : 'public API - operating' }
 PuntTelemetryConnection >> basicExecute: sql [
+ "Steps to completion: incremental_vacuum answers a row for each page it frees."
  | statement |
  statement := self prepare: sql.
- [ statement step ] ifCurtailed: [ self discard: statement ].
+ [ [ statement step = 100 "SQLITE_ROW" ] whileTrue ] ifCurtailed: [ self discard: statement ].
  ^ statement finalize
 ]
 
 { #category : 'private' }
 PuntTelemetryConnection >> discard: statement [
- "sqlite3_finalize repeats the step failure that is already unwinding. A busy statement left open blocks every later COMMIT."
- [ statement finalize ] on: Error do: [ :error | error return: nil ]
+ "sqlite3_finalize repeats the step failure that is already unwinding, and the binding then skips clearing the freed pointer. Clear it here: deregistration can miss when another process changes the registry, and garbage collection would free the statement again and crash the VM."
+ [ statement finalize ] on: Error do: [ :error | statement handle beNull. error return: nil ]
 ]
 
 { #category : 'public API - operating' }

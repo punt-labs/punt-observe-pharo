@@ -245,6 +245,23 @@ PuntTelemetryTest >> testFacadeSaturationDoesNotWaitForExporter [
 ]
 
 { #category : 'tests' }
+PuntTelemetryTest >> testFailedStatementIsFreedOnce [
+ | paths holder db statement handle |
+ paths := PuntHome duringHome: home do: [ PuntHome forTool: 'sample-tool' ].
+ store := PuntTelemetryStore new home: paths retentionDays: 90.
+ db := store connection.
+ holder := PuntTelemetryConnection openOn: paths databaseFile pathString.
+ [ holder basicExecute: 'BEGIN IMMEDIATE'.
+   statement := db prepare: 'BEGIN IMMEDIATE'.
+   handle := statement handle.
+   self should: [ statement step ] raise: SQLite3Busy.
+   db discard: statement.
+   self assert: handle isNull.
+   self deny: (FFIExternalResourceManager uniqueInstance includes: handle)
+ ] ensure: [ holder forceClose ]
+]
+
+{ #category : 'tests' }
 PuntTelemetryTest >> testForcedShutdownCountsQueueAndNoticesInterruption [
  | stalled worker signals |
  self start: PuntTelemetryConfig new.
@@ -284,6 +301,25 @@ PuntTelemetryTest >> testLateSaltPublisherIsRetriedOnce [
  self assert: bytes size equals: 32.
  self assert: bytes equals: (PuntTelemetrySalt new readAt: paths).
  self assert: (libc stat: paths saltFile pathString) permissions equals: 8r600
+]
+
+{ #category : 'tests' }
+PuntTelemetryTest >> testLockWaitIsBoundedAndNeverStopsImage [
+ | paths holder ticks ticker started elapsed |
+ paths := PuntHome duringHome: home do: [ PuntHome forTool: 'sample-tool' ].
+ store := PuntTelemetryStore new home: paths retentionDays: 90.
+ holder := PuntTelemetryConnection openOn: paths databaseFile pathString.
+ ticks := OrderedCollection new.
+ ticker := [ [ ticks add: Time millisecondClockValue. (Delay forMilliseconds: 5) wait ] repeat ] newProcess.
+ ticker priority: Processor activePriority + 1.
+ [ holder basicExecute: 'BEGIN IMMEDIATE'.
+   ticker resume.
+   started := Time millisecondClockValue.
+   self should: [ store transaction: [ ] ] raise: SQLite3Busy.
+   elapsed := Time millisecondsSince: started.
+   self assert: (elapsed between: 800 and: 1200).
+   self assert: ticks size > (elapsed // 20)
+ ] ensure: [ ticker terminate. holder forceClose ]
 ]
 
 { #category : 'tests' }
@@ -360,6 +396,20 @@ PuntTelemetryTest >> testPrivateDatabaseAndJournal [
  store := PuntTelemetryStore new home: paths retentionDays: 90.
  self assert: (libc stat: paths databaseFile pathString) permissions equals: 8r600.
  journal exists ifTrue: [ self assert: (libc stat: journal pathString) permissions equals: 8r600 ]
+]
+
+{ #category : 'tests' }
+PuntTelemetryTest >> testPruneReclaimsManyPages [
+ | paths free |
+ paths := PuntHome duringHome: home do: [ PuntHome forTool: 'sample-tool' ].
+ store := PuntTelemetryStore new home: paths retentionDays: 90.
+ free := [ (store connection execute: 'SELECT freelist_count FROM pragma_freelist_count' with: #() doing: [ :cursor | cursor rows ]) first at: 1 ].
+ store transaction: [
+   store connection basicExecute: 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<400) INSERT INTO signals SELECT ''event'',''sample-tool.cli.test'',1,1,1,NULL,NULL,NULL,NULL,NULL,hex(zeroblob(2000)),NULL FROM n' ].
+ store connection basicExecute: 'DELETE FROM signals'.
+ self assert: free value > 256.
+ store prune.
+ self assert: free value < 200
 ]
 
 { #category : 'tests' }
@@ -518,12 +568,12 @@ PuntTelemetryTest >> testTerminationDuringStoreSetupClosesConnection [
 ]
 
 { #category : 'tests' }
-PuntTelemetryTest >> testTransactionOutlastsOneBusyTimeout [
+PuntTelemetryTest >> testTransactionOutlastsLongLock [
  | paths holder releaser |
  paths := PuntHome duringHome: home do: [ PuntHome forTool: 'sample-tool' ].
  store := PuntTelemetryStore new home: paths retentionDays: 90.
  holder := PuntTelemetryConnection openOn: paths databaseFile pathString.
- releaser := [ (Delay forMilliseconds: 150) wait. holder basicExecute: 'ROLLBACK' ] newProcess.
+ releaser := [ (Delay forMilliseconds: 500) wait. holder basicExecute: 'ROLLBACK' ] newProcess.
  releaser priority: Processor activePriority + 1.
  [ holder basicExecute: 'BEGIN IMMEDIATE'.
    releaser resume.
