@@ -34,7 +34,7 @@ PuntTelemetryStore >> home: aHome retentionDays: retention [
  home := aHome. days := retention.
  home ensureDirectories. self secureFiles.
  connection := PuntTelemetryConnection on: home databaseFile pathString.
- [ connection open. self prepare. self prune ] ifCurtailed: [ self close ].
+ [ connection open. self retryingBusy: [ self prepare ]. self prune ] ifCurtailed: [ self close ].
  ^ self
 ]
 
@@ -62,7 +62,7 @@ PuntTelemetryStore >> nanoseconds: timestamp [ ^ (timestamp asUnixTime * 1000000
 
 { #category : 'private' }
 PuntTelemetryStore >> prepare [
- connection basicExecute: 'PRAGMA busy_timeout=200'.
+ connection basicExecute: 'PRAGMA busy_timeout=0'.
  connection basicExecute: 'PRAGMA journal_mode=DELETE'.
  connection basicExecute: 'PRAGMA auto_vacuum=INCREMENTAL'.
  connection basicExecute: 'CREATE TABLE IF NOT EXISTS signals (signal TEXT NOT NULL, name TEXT NOT NULL, schema_version INTEGER NOT NULL, start_ns INTEGER NOT NULL, end_ns INTEGER NOT NULL, trace_id TEXT, span_id TEXT, unit TEXT, value INTEGER, count INTEGER, attributes TEXT NOT NULL, aggregation TEXT)'.
@@ -74,8 +74,19 @@ PuntTelemetryStore >> prepare [
 PuntTelemetryStore >> prune [
  | cutoff |
  cutoff := (DateAndTime now asUnixTime - (days * 86400)) * 1000000000.
- connection execute: 'DELETE FROM signals WHERE end_ns < ?' with: { cutoff } doing: [ :cursor | ].
- connection basicExecute: 'PRAGMA incremental_vacuum(256)'
+ self retryingBusy: [ connection execute: 'DELETE FROM signals WHERE end_ns < ?' with: { cutoff } doing: [ :cursor | ] ].
+ self retryingBusy: [ connection basicExecute: 'PRAGMA incremental_vacuum(256)' ]
+]
+
+{ #category : 'private' }
+PuntTelemetryStore >> retryingBusy: aBlock [
+ "SQLite itself never waits: its wait would stop every process in this image. The 1 ms retry is shorter than the gap transaction: leaves, so a waiter finds it."
+ | started |
+ started := Time millisecondClockValue.
+ [ (Time millisecondsSince: started) < 800 ] whileTrue: [
+   [ ^ aBlock value ] on: SQLite3Busy do: [ :busy | busy return: nil ].
+   (Delay forMilliseconds: 1) wait ].
+ ^ aBlock value
 ]
 
 { #category : 'private' }
@@ -102,7 +113,9 @@ PuntTelemetryStore >> spanValues: span [
 
 { #category : 'operating' }
 PuntTelemetryStore >> transaction: aBlock [
- connection basicExecute: 'BEGIN IMMEDIATE'.
- [ aBlock value. connection basicExecute: 'COMMIT' ]
-   ifCurtailed: [ connection basicExecute: 'ROLLBACK' ]
+ "The closing delay leaves the lock free long enough for another image to take it. Without it, a backlog here starves every other writer."
+ self retryingBusy: [ connection basicExecute: 'BEGIN IMMEDIATE' ].
+ [ aBlock value. self retryingBusy: [ connection basicExecute: 'COMMIT' ] ]
+   ifCurtailed: [ connection basicExecute: 'ROLLBACK' ].
+ (Delay forMilliseconds: 3) wait
 ]

@@ -59,6 +59,54 @@ PuntTelemetryTest >> tearDown [ PuntTelemetry shutdown. telemetry ifNotNil: [ te
 ]
 
 { #category : 'tests' }
+PuntTelemetryTest >> testBusyBeginDoesNotPoisonLaterTransactions [
+ | paths holder insert |
+ paths := PuntHome duringHome: home do: [ PuntHome forTool: 'sample-tool' ].
+ store := PuntTelemetryStore new home: paths retentionDays: 90.
+ insert := 'INSERT INTO signals VALUES (''event'',''sample-tool.cli.test'',1,1,1,NULL,NULL,NULL,NULL,NULL,''{}'',NULL)'.
+ holder := PuntTelemetryConnection openOn: paths databaseFile pathString.
+ [ holder basicExecute: 'BEGIN IMMEDIATE'.
+   self should: [ store transaction: [ store connection basicExecute: insert ] ] raise: SQLite3Busy.
+   holder basicExecute: 'ROLLBACK'.
+   store transaction: [ store connection basicExecute: insert ].
+   self assert: store connection getAutoCommit.
+   self assert: self rows size equals: 1
+ ] ensure: [ holder forceClose ]
+]
+
+{ #category : 'tests' }
+PuntTelemetryTest >> testBusyPruneDoesNotPoisonLaterTransactions [
+ | paths holder |
+ paths := PuntHome duringHome: home do: [ PuntHome forTool: 'sample-tool' ].
+ store := PuntTelemetryStore new home: paths retentionDays: 90.
+ holder := PuntTelemetryConnection openOn: paths databaseFile pathString.
+ [ holder basicExecute: 'BEGIN IMMEDIATE'.
+   self should: [ store prune ] raise: SQLite3Busy.
+   holder basicExecute: 'ROLLBACK'.
+   store transaction: [ store connection basicExecute: 'INSERT INTO signals VALUES (''event'',''sample-tool.cli.test'',1,1,1,NULL,NULL,NULL,NULL,NULL,''{}'',NULL)' ].
+   self assert: self rows size equals: 1
+ ] ensure: [ holder forceClose ]
+]
+
+{ #category : 'tests' }
+PuntTelemetryTest >> testCommitOutlastsReader [
+ | paths reader held releaser insert |
+ paths := PuntHome duringHome: home do: [ PuntHome forTool: 'sample-tool' ].
+ store := PuntTelemetryStore new home: paths retentionDays: 90.
+ insert := 'INSERT INTO signals VALUES (''event'',''sample-tool.cli.test'',1,1,1,NULL,NULL,NULL,NULL,NULL,''{}'',NULL)'.
+ store transaction: [ store connection basicExecute: insert ].
+ reader := PuntTelemetryConnection openOn: paths databaseFile pathString.
+ held := reader prepare: 'SELECT name FROM signals'.
+ releaser := [ (Delay forMilliseconds: 150) wait. held finalize ] newProcess.
+ releaser priority: Processor activePriority + 1.
+ [ held step.
+   releaser resume.
+   store transaction: [ store connection basicExecute: insert ].
+   self assert: self rows size equals: 2
+ ] ensure: [ releaser terminate. held finalize. reader forceClose ]
+]
+
+{ #category : 'tests' }
 PuntTelemetryTest >> testConcurrentDropsNeverWaitOnQueueMutex [
  | queue lock done processes |
  queue := PuntTelemetryQueue new. lock := queue instVarNamed: 'mutex'. done := Semaphore new.
@@ -467,6 +515,21 @@ PuntTelemetryTest >> testTerminationDuringStoreSetupClosesConnection [
  [ self deny: (store entered waitTimeoutMilliseconds: 5000). process terminate.
    self assert: store connection isNil
  ] ensure: [ process terminate. store close ]
+]
+
+{ #category : 'tests' }
+PuntTelemetryTest >> testTransactionOutlastsOneBusyTimeout [
+ | paths holder releaser |
+ paths := PuntHome duringHome: home do: [ PuntHome forTool: 'sample-tool' ].
+ store := PuntTelemetryStore new home: paths retentionDays: 90.
+ holder := PuntTelemetryConnection openOn: paths databaseFile pathString.
+ releaser := [ (Delay forMilliseconds: 150) wait. holder basicExecute: 'ROLLBACK' ] newProcess.
+ releaser priority: Processor activePriority + 1.
+ [ holder basicExecute: 'BEGIN IMMEDIATE'.
+   releaser resume.
+   store transaction: [ store connection basicExecute: 'INSERT INTO signals VALUES (''event'',''sample-tool.cli.test'',1,1,1,NULL,NULL,NULL,NULL,NULL,''{}'',NULL)' ].
+   self assert: self rows size equals: 1
+ ] ensure: [ releaser terminate. holder forceClose ]
 ]
 
 { #category : 'tests' }

@@ -11,6 +11,27 @@ Class {
 	#package : 'PuntObserve-Telemetry'
 }
 
+{ #category : 'public API - operating' }
+PuntTelemetryConnection >> basicExecute: sql [
+ | statement |
+ statement := self prepare: sql.
+ [ statement step ] ifCurtailed: [ self discard: statement ].
+ ^ statement finalize
+]
+
+{ #category : 'private' }
+PuntTelemetryConnection >> discard: statement [
+ "sqlite3_finalize repeats the step failure that is already unwinding. A busy statement left open blocks every later COMMIT."
+ [ statement finalize ] on: Error do: [ :error | error return: nil ]
+]
+
+{ #category : 'public API - operating' }
+PuntTelemetryConnection >> execute: sql with: parameters [
+ | statement |
+ statement := self prepare: sql.
+ ^ [ statement execute: parameters ] ifCurtailed: [ self discard: statement ]
+]
+
 { #category : 'public API - open/close' }
 PuntTelemetryConnection >> forceClose [
  | handle |

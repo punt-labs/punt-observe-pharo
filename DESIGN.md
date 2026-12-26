@@ -98,8 +98,12 @@ or instance state. A private exclusive temporary file containing 32 bytes from
 One userBackground worker owns private providers, an in-memory delta metric
 reader and either SQLite or explicitly consented OTLP HTTP exporters. The simple
 span processor runs inline on that worker, without an extra exporter timeout
-process. HTTP is bounded to 500 ms with one attempt; SQLite busy timeout is
-200 ms. The 1024-record queue drops on saturation or admission lock contention.
+process. HTTP is bounded to 500 ms with one attempt. Each SQLite lock wait is
+bounded to 800 ms. The worker retries every 1 ms with SQLite's own busy timeout
+off, because that wait runs in FFI and stops the whole image. Every transaction
+ends with a 3 ms delay, so an image with a backlog leaves the lock free long
+enough for a waiting image to take it. The 1024-record queue drops on saturation
+or admission lock contention.
 Shutdown drains within a 1.9-second budget, then discards and terminates a stalled
 worker. Delivery is deliberately best effort, not a durable queue.
 
@@ -120,6 +124,8 @@ sidecars, and prunes with incremental vacuum at startup and on the worker timer.
 Its private connection subclass unregisters the native handle from automatic
 finalization before deterministic close and clears the pointer afterward. The
 pinned SQLite dependency's forceClose alone leaves that registration intact.
+The subclass also finalizes a statement whose step failed. The dependency leaves
+it open, and an open busy BEGIN makes every later COMMIT on that connection fail.
 Export failures produce only a fixed, rate-limited PuntLogSignal; they never
 recursively enter telemetry or report rejected values or exceptions. Environment
 vetoes are reread after restoration, and disabled startup creates no paths or
@@ -192,7 +198,7 @@ arbitrary replacement of private directories by another process with this UID.
 | PHARO-LOG-6 | `PuntLogLevel`, `PuntLogFormatter`, `PuntLogWorkSignal`, `PuntLog` fork/child helpers | `PuntLogTest>>testFormatLevelsAndForgedLines`, `testForkOutcomesAreCorrelated`, `testSinkCapsAndUnicodeControls`; smoke success/fail exit and detached child intent/start/complete checks |
 | PHARO-TEL-1 | `PuntTelemetry`, private `PuntTelemetryPipeline`, `PuntLogSourceGate` | `PuntTelemetryTest>>testSourceGateIncludesNestedProviders`, `testSourceGateIncludesNonClassOtelGlobals`, `testSourceGateIncludesOtelExtensionOwners`, `testSourceGateIncludesExtensions`; `testTypedSignalsAndPrivateRows` |
 | PHARO-TEL-2 | `PuntTelemetrySchema`, `PuntTelemetryField`, `PuntTelemetryRecord`, `PuntTelemetrySalt` | `PuntTelemetryTest>>testRejectionsNeverRaise`, `testIdentifierBounds`, `testQueueCapacityAndHashSnapshot`, `testSaltRaceAndSeparation`, `testSaltRejectsFifoAndEmptyFileWithoutBlocking`, `testTypedSignalsAndPrivateRows`; independent salt race in `scripts/telemetry-images.py`; smoke independently calculates HMAC |
-| PHARO-TEL-3 | `PuntTelemetryStore`, `PuntTelemetryConnection`, `PuntSQLiteSpanExporter`, `PuntSQLiteMetricExporter` | `PuntTelemetryTest>>testPrivateDatabaseAndJournal`, `testStartupAndIdleRetention`, `testConnectionFinalizationIsExactlyOnce`, `testTerminationDuringStoreSetupClosesConnection`, `testTerminatedTransactionRollsBackWithoutClosingStore`; `PuntTelemetryImagesTest>>testIndependentImagesAndBusyTimeout` / `scripts/telemetry-images.py` |
+| PHARO-TEL-3 | `PuntTelemetryStore`, `PuntTelemetryConnection`, `PuntSQLiteSpanExporter`, `PuntSQLiteMetricExporter` | `PuntTelemetryTest>>testPrivateDatabaseAndJournal`, `testStartupAndIdleRetention`, `testConnectionFinalizationIsExactlyOnce`, `testTerminationDuringStoreSetupClosesConnection`, `testTerminatedTransactionRollsBackWithoutClosingStore`, `testBusyBeginDoesNotPoisonLaterTransactions`, `testBusyPruneDoesNotPoisonLaterTransactions`, `testTransactionOutlastsOneBusyTimeout`, `testCommitOutlastsReader`; `PuntTelemetryImagesTest>>testIndependentImagesAndBusyTimeout` / `scripts/telemetry-images.py` |
 | PHARO-TEL-4 | `PuntTelemetryConfig`, `PuntTelemetry` session hooks, `PuntTelemetryPipeline` exporter selection | `PuntTelemetryTest>>testConfigurationBoundsAndConsent`, `testConfigurationOwnsEndpointSnapshot`, `testEveryVetoAndSessionReread`, `testOtlpOnlyExplicitConfigWithHashedPayload`; smoke global/tool/config vetoes with empty and seeded HOME |
 | PHARO-TEL-5 | `PuntTelemetryQueue`, `PuntTelemetryWorker`, guarded exporters, `PuntTelemetryDiagnostics` | `PuntTelemetryTest>>testFacadeSaturationDoesNotWaitForExporter`, `testExporterFailureAndBoundedShutdown`, `testUnwritableStoreDoesNotRaiseIntoOperation`, `testDiagnosticsAreFixedAndRateLimited`, `testDiscardCountsEveryQueuedRecord`, `testForcedShutdownCountsQueueAndNoticesInterruption`, `testPartialPipelineSetupClosesStore`; smoke shutdown checks |
 <!-- markdownlint-enable MD013 -->
