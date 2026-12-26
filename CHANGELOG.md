@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Stop one SQLite lock collision from silently losing all later telemetry in that
+  process. Share the lock fairly, so images writing to one store do not starve
+  each other, and never stop the whole image while waiting for it.
+- Reclaim up to 256 database pages per retention pass instead of one.
 - Handle escaped Unicode separators in credentials, make logger startup
   transactional with an eager guard, atomically count queue drops, and verify
   managed process incarnations before stopping them.

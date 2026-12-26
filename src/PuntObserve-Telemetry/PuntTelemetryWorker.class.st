@@ -54,8 +54,9 @@ PuntTelemetryWorker >> queue: aQueue home: aHome config: aConfig [
 { #category : 'private' }
 PuntTelemetryWorker >> run [
  [ stopping ifFalse: [ self setup ].
-   [ stopping and: [ queue isEmpty ] ] whileFalse: [ self step ].
-   pipeline ifNotNil: [ self safely: [ pipeline collect ] ]
+   "Pharo can lose a termination, so an aborted worker also leaves by itself."
+   [ aborted or: [ stopping and: [ queue isEmpty ] ] ] whileFalse: [ self step ].
+   (aborted or: [ pipeline isNil ]) ifFalse: [ self safely: [ pipeline collect ] ]
  ] ensure: [ pipeline ifNotNil: [ aborted ifTrue: [ pipeline abort ] ifFalse: [ self safely: [ pipeline close ] ] ] ]
 ]
 

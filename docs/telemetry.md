@@ -91,8 +91,8 @@ backend or override these settings.
 
 Default storage is `~/.punt-labs/<tool>/telemetry.db`, pre-created at 0600 under
 0700 directories. DELETE journals and existing sidecars are checked/tightened.
-SQLite uses a 200 ms busy timeout; each export is transactional. Old rows are
-pruned at worker startup and on its timer, followed by incremental vacuum.
+A locked database is retried for up to 800 ms; each export is transactional. Old
+rows are pruned at worker startup and on its timer, followed by incremental vacuum.
 `~/.punt-labs/telemetry.salt` is shared by tools in an installation, published
 atomically at 0600 from /dev/urandom. It is never cached across snapshots.
 
@@ -117,4 +117,4 @@ dynamically constructed global lookups.
 permissions and rollback journals, startup/timer retention, all vetoes,
 saturation, exporter faults and bounded shutdown. The independent-image gate
 uses two headless images writing the same SQLite database, with a held external
-transaction to exercise busy timeouts, 200 retained rows, integrity and modes.
+transaction to exercise bounded lock waits, 200 retained rows, integrity and modes.
