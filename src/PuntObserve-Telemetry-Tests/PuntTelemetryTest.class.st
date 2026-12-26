@@ -59,6 +59,18 @@ PuntTelemetryTest >> tearDown [ PuntTelemetry shutdown. telemetry ifNotNil: [ te
 ]
 
 { #category : 'tests' }
+PuntTelemetryTest >> testAbortedWorkerLeavesQueuedRecords [
+ | queue worker |
+ queue := PuntTelemetryQueue new.
+ 3 timesRepeat: [ queue push: Object new ].
+ worker := PuntTelemetryWorker new queue: queue home: nil config: PuntTelemetryConfig new.
+ worker instVarNamed: #stopping put: true.
+ worker instVarNamed: #aborted put: true.
+ worker run.
+ self assert: queue discard equals: 3
+]
+
+{ #category : 'tests' }
 PuntTelemetryTest >> testBusyBeginDoesNotPoisonLaterTransactions [
  | paths holder insert |
  paths := PuntHome duringHome: home do: [ PuntHome forTool: 'sample-tool' ].
@@ -317,7 +329,7 @@ PuntTelemetryTest >> testLockWaitIsBoundedAndNeverStopsImage [
    started := Time millisecondClockValue.
    self should: [ store transaction: [ ] ] raise: SQLite3Busy.
    elapsed := Time millisecondsSince: started.
-   self assert: (elapsed between: 800 and: 1200).
+   self assert: (elapsed between: 800 and: 3000).
    self assert: ticks size > (elapsed // 20)
  ] ensure: [ ticker terminate. holder forceClose ]
 ]

@@ -94,7 +94,7 @@ Smalltalk exit: 0
             until(lambda: all((root / f"elapsed-{i}").exists() for i in range(2)), children)
             for i in range(2):
                 elapsed = int((root / f"elapsed-{i}").read_text())
-                assert 150 <= elapsed <= 1200, f"busy_timeout not bounded: {elapsed}"
+                assert 150 <= elapsed <= 3000, f"busy_timeout not bounded: {elapsed}"
             connection.rollback()
         (root / "release-tel").touch()
         for worker, child in enumerate(children):

@@ -13,17 +13,23 @@ Class {
 
 { #category : 'public API - operating' }
 PuntTelemetryConnection >> basicExecute: sql [
- "Steps to completion: incremental_vacuum answers a row for each page it frees."
- | statement |
+ "Steps to completion: incremental_vacuum answers a row for each page it frees. Reports a failed step only after the statement is freed: Pharo can lose a termination that arrives while an exception unwinds through cleanup."
+ | statement code |
  statement := self prepare: sql.
- [ [ statement step = 100 "SQLITE_ROW" ] whileTrue ] ifCurtailed: [ self discard: statement ].
- ^ statement finalize
+ code := 100. "SQLITE_ROW"
+ [ [ code = 100 ] whileTrue: [ code := library step: statement handle ] ] ensure: [ self discard: statement ].
+ statement stepOk: code.
+ ^ 0
 ]
 
 { #category : 'private' }
 PuntTelemetryConnection >> discard: statement [
- "sqlite3_finalize repeats the step failure that is already unwinding, and the binding then skips clearing the freed pointer. Clear it here: deregistration can miss when another process changes the registry, and garbage collection would free the statement again and crash the VM."
- [ statement finalize ] on: Error do: [ :error | statement handle beNull. error return: nil ]
+ "Frees a statement without raising. SQLite3PreparedStatement>>finalize repeats the step failure and then skips clearing the freed pointer; garbage collection would free it again and crash the VM."
+ | handle |
+ handle := statement handle.
+ handle manualRelease.
+ library apiFinalize: handle.
+ handle beNull
 ]
 
 { #category : 'public API - operating' }
